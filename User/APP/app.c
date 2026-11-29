@@ -115,14 +115,41 @@ void Display(void)//给屏幕留的显示函数
 	}
 	else
 	{
+		static const char *const dht_status_text[] =
+		{
+			[DHT11_WAITING] = "WAIT",
+			[DHT11_OK] = "OK",
+			[DHT11_NO_RESPONSE] = "NO RESP",
+			[DHT11_RESPONSE_TIMEOUT] = "RESP TIME",
+			[DHT11_DATA_TIMEOUT] = "DATA TIME",
+			[DHT11_BAD_CHECKSUM] = "CHECKSUM"
+		};
+		DHT11_Status dht_status = DHT11_GetStatus();
+
 		OLED_Printf(1,  8, OLED_6X8, "default");
 		OLED_Printf(64, 8, OLED_6X8, "circle");
 
 		OLED_Printf(1,  24, OLED_6X8, "square");
 		OLED_Printf(64, 24, OLED_6X8, "oval");
 
-		OLED_Printf(1, 48, OLED_6X8, "Temp:%.1f C", (double)DHT11_GetTemperature());
-		OLED_Printf(1, 56, OLED_6X8, "RH:%.1f %%",  (double)DHT11_GetHumidity());
+		if (dht_status == DHT11_OK || dht_status == DHT11_BAD_CHECKSUM)
+		{
+			const uint8_t *raw = DHT11_GetRawData();
+			OLED_Printf(1, 36, OLED_6X8, "Raw:%02X %02X %02X %02X %02X",
+			            (unsigned)raw[0], (unsigned)raw[1], (unsigned)raw[2],
+			            (unsigned)raw[3], (unsigned)raw[4]);
+		}
+
+		if (dht_status == DHT11_OK)
+		{
+			OLED_Printf(1, 48, OLED_6X8, "Temp:%.1f C", (double)DHT11_GetTemperature());
+			OLED_Printf(1, 56, OLED_6X8, "RH:%.1f %%", (double)DHT11_GetHumidity());
+		}
+		else
+		{
+			OLED_Printf(1, 48, OLED_6X8, "Temp:-- %s", dht_status_text[dht_status]);
+			OLED_Printf(1, 56, OLED_6X8, "RH:-- %%");
+		}
 
 		if (Mode == ST_STAIGHT)
 		{
