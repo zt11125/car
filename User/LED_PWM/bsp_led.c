@@ -53,6 +53,7 @@ void LED_Breath_Tick(void)
     if (dir_up)//控制灯亮度即占空比
     {
         duty += LED_BREATH_STEP;
+        
         if (duty >= LED_PWM_MAX)
         {
             duty = LED_PWM_MAX;

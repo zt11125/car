@@ -2,13 +2,13 @@
 
 volatile uint8_t KeyNum;
 volatile uint8_t value;
-uint16_t count=0;
-uint8_t PreState,CurState=0;
+static uint16_t count=0;
+static uint8_t PreState,CurState=0;
 
 uint8_t Key_GetNum(void)//获得真正的按键数
 {
 	uint32_t mask=__get_PRIMASK();
-	__disable_irq();
+	__disable_irq();//关掉防止枪KeyNum
 	value=KeyNum;  //保留一下防止被接走
 	KeyNum=0;
 	__set_PRIMASK(mask);
@@ -25,7 +25,7 @@ void Key_Tick(void)//20非阻塞延迟读取用来消抖
 {	
 
 	count++;
-	if(count>20)
+	if(count>19)
 	{	count=0;
 		PreState=CurState;
 		CurState=Key_GetState();
