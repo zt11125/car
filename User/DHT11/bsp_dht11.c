@@ -7,17 +7,18 @@ static uint32_t last_read_tick = 0;
 static DHT11_Status read_status = DHT11_WAITING;
 static uint8_t raw_data[5];
 
+/*微妙级延时*/
 
 void DHT11_DWT_Init(void)
 {
-    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-    DWT->CYCCNT = 0U;
-    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;//DWT启动
+    DWT->CYCCNT = 0;                               //周期计数器置0
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;           //周期计时器开启
 
-    cycles_per_us = SystemCoreClock / 1000000U;
-    if (cycles_per_us == 0U)
+    cycles_per_us = SystemCoreClock / 1000000;      
+    if (cycles_per_us == 0)
     {
-        cycles_per_us = 1U;
+        cycles_per_us = 1;
     }
 }
 
@@ -33,9 +34,9 @@ void DHT11_DelayUs(uint32_t us)
     {
     }
 }
-/*微妙级延时*/
 
-static void DHT11_SetOutput(void)
+
+static void DHT11_SetOutput(void)//输出模式
 {
     GPIO_InitTypeDef GPIO_InitStruct = {0};
 
@@ -46,7 +47,7 @@ static void DHT11_SetOutput(void)
     HAL_GPIO_Init(DHT11_GPIO_Port, &GPIO_InitStruct);
 }
 
-static void DHT11_SetInput(void)
+static void DHT11_SetInput(void)//输入模式
 {
     GPIO_InitTypeDef GPIO_InitStruct = {0};
 
@@ -56,10 +57,10 @@ static void DHT11_SetInput(void)
     HAL_GPIO_Init(DHT11_GPIO_Port, &GPIO_InitStruct);
 }
 
-static uint8_t DHT11_WaitLevel(GPIO_PinState level)
+static uint8_t DHT11_WaitLevel(GPIO_PinState level)//等待对应电平
 {
     uint32_t start = DWT->CYCCNT;
-    uint32_t timeout = 120U * cycles_per_us;
+    uint32_t timeout = 120 * cycles_per_us;     //120us超时
 
     while (HAL_GPIO_ReadPin(DHT11_GPIO_Port, DHT11_Pin) != level)
     {
@@ -79,16 +80,16 @@ static uint8_t DHT11_Rec_Byte(uint8_t *value)
 
     for (i = 0; i < 8; i++)
     {
-        if (!DHT11_WaitLevel(GPIO_PIN_SET))
+        if (!DHT11_WaitLevel(GPIO_PIN_SET))//等待50us低电平
         {
             return 0;
         }
 
-        DHT11_DelayUs(40);
+        DHT11_DelayUs(40);//延时40us采集
         data <<= 1;
-        if (HAL_GPIO_ReadPin(DHT11_GPIO_Port, DHT11_Pin) == GPIO_PIN_SET)
+        if (HAL_GPIO_ReadPin(DHT11_GPIO_Port, DHT11_Pin) == GPIO_PIN_SET)//如果仍然是高则1否则为0
         {
-            data |= 1U;
+            data |= 1;
         }
 
         if (!DHT11_WaitLevel(GPIO_PIN_RESET))
@@ -98,6 +99,7 @@ static uint8_t DHT11_Rec_Byte(uint8_t *value)
     }
 
     *value = data;
+
     return 1;
 }
 
@@ -107,6 +109,7 @@ static DHT11_Status DHT11_ReadData(uint8_t data[5])
     uint32_t primask;
     DHT11_Status status;
 
+    /*输出拉低18ms*/
     DHT11_SetOutput();
     HAL_GPIO_WritePin(DHT11_GPIO_Port, DHT11_Pin, GPIO_PIN_RESET);
     HAL_Delay(20);
@@ -114,22 +117,22 @@ static DHT11_Status DHT11_ReadData(uint8_t data[5])
     primask = __get_PRIMASK();
     __disable_irq();
 
-    HAL_GPIO_WritePin(DHT11_GPIO_Port, DHT11_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(DHT11_GPIO_Port, DHT11_Pin, GPIO_PIN_SET);//总线释放
     DHT11_SetInput();
 
-    if (!DHT11_WaitLevel(GPIO_PIN_RESET))
+    if (!DHT11_WaitLevel(GPIO_PIN_RESET))//等待低电平
     {
         status = DHT11_NO_RESPONSE;
         goto done;
     }
 
-    if (!DHT11_WaitLevel(GPIO_PIN_SET) || !DHT11_WaitLevel(GPIO_PIN_RESET))
+    if (!DHT11_WaitLevel(GPIO_PIN_SET) || !DHT11_WaitLevel(GPIO_PIN_RESET))//等80us低电平结束或80us高电平结束
     {
         status = DHT11_RESPONSE_TIMEOUT;
         goto done;
     }
 
-    for (i = 0; i < 5; i++)
+    for (i = 0; i < 5; i++)//五字节
     {
         if (!DHT11_Rec_Byte(&data[i]))
         {
@@ -138,7 +141,7 @@ static DHT11_Status DHT11_ReadData(uint8_t data[5])
         }
     }
 
-    status = ((uint8_t)(data[0] + data[1] + data[2] + data[3]) == data[4])
+    status = ((uint8_t)(data[0] + data[1] + data[2] + data[3]) == data[4])//校验和
         ? DHT11_OK : DHT11_BAD_CHECKSUM;
 
 done:
@@ -151,9 +154,9 @@ HAL_StatusTypeDef DHT11_Init(void)
     DHT11_SetInput();
     DHT11_DWT_Init();
 
-    temperature = 0.0f;
-    humidity = 0.0f;
-    read_status = DHT11_WAITING;
+    temperature = 0.0;
+    humidity = 0.0;
+    read_status = DHT11_WAITING;//等待状态
     last_read_tick = HAL_GetTick();
 
     return HAL_OK;
@@ -166,21 +169,23 @@ void DHT11_Update(void)
 
     now = HAL_GetTick();
 
-    if ((uint32_t)(now - last_read_tick) < 3000U)
+    if ((uint32_t)(now - last_read_tick) < 3000)//3s一次
     {
         return;
     }
 
     last_read_tick = now;
     read_status = DHT11_ReadData(raw_data);
+
     if (read_status != DHT11_OK)
     {
         return;
     }
 
-    humidity = (float)raw_data[0] + (float)raw_data[1] * 0.1f;
-    temperature = (float)raw_data[2] + (float)(raw_data[3] & 0x7FU) * 0.1f;
-    if ((raw_data[3] & 0x80U) != 0U)
+    humidity = (float)raw_data[0] + (float)raw_data[1] * 0.1;//读数据
+    temperature = (float)raw_data[2] + (float)(raw_data[3] & 0x7F) * 0.1;
+
+    if ((raw_data[3] & 0x80) != 0)//取负号
     {
         temperature = -temperature;
     }
