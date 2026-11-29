@@ -25,6 +25,10 @@ static uint32_t last_uart_tick = 0;
 static uint16_t line_lost_ms = 0;
 char line[20] = "";
 
+static uint32_t left_pulse  = 0;
+static uint32_t right_pulse = 0;
+static uint32_t pulse       = 0;
+
 PID_t circle=
 {
 	.kp=0,
@@ -121,7 +125,7 @@ void Display(void)//给屏幕留的显示函数
     }
     else if (Start && line_lost_ms > 0)
     {
-        snprintf(line, sizeof(line), "LINE LOSTING %d%%",(int)(line_lost_ms * 100 / 200));
+        snprintf(line, sizeof(line), "LOSITNG %d%%",(int)(line_lost_ms * 100 / 200));
     }
     else if (dht_status == DHT11_NO_RESPONSE ||dht_status == DHT11_RESPONSE_TIMEOUT ||dht_status == DHT11_DATA_TIMEOUT)
     {
@@ -140,8 +144,22 @@ void Display(void)//给屏幕留的显示函数
 	if(Mode==ST_FAULT)//故障
 	{
 		OLED_Printf(1,20,OLED_6X8,"error error error");
-		OLED_Printf(1,50,OLED_6X8,"%-20s",line);
+		OLED_Printf(1,56,OLED_6X8,"%-20s",line);
 		return ;
+	}
+
+	if (Mode == ST_FIXED)
+	{
+		uint32_t mm = (uint32_t)((float)pulse * 1000.0 / FIXED_PULSES_PER_METER + 0.5);
+
+		OLED_Printf(1,  1, OLED_6X8, "mode:fixed");
+		OLED_Printf(1, 16, OLED_6X8, "d:%lu/1000mm",(unsigned long)mm);
+		OLED_Printf(1, 24, OLED_6X8, "L:%.0f R:%.0f",Leftspeed.Actual, Rightspeed.Actual);
+		OLED_Printf(1, 32, OLED_6X8, "%-20s", line);
+		OLED_Printf(1, 48, OLED_6X8, "Temp:%.1f C", (double)DHT11_GetTemperature());
+		OLED_Printf(1, 56, OLED_6X8, "RH:%.1f %%", (double)DHT11_GetHumidity());
+
+		return;
 	}
 	
 	if(Start)
@@ -169,16 +187,15 @@ void Display(void)//给屏幕留的显示函数
 
 		OLED_Printf(1,  8, OLED_6X8, "default");
 		OLED_Printf(64, 8, OLED_6X8, "circle");
-
-		OLED_Printf(1,  24, OLED_6X8, "square");
-		OLED_Printf(64, 24, OLED_6X8, "oval");
+		OLED_Printf(1,  16, OLED_6X8, "square");
+		OLED_Printf(64, 16, OLED_6X8, "oval");
+		OLED_Printf(1,  24, OLED_6X8, "star");
+		OLED_Printf(64, 24, OLED_6X8, "fixed");
 
 		if (dht_status == DHT11_OK || dht_status == DHT11_BAD_CHECKSUM)
 		{
 			const uint8_t *raw = DHT11_GetRawData();
-			OLED_Printf(1, 36, OLED_6X8, "Raw:%02X %02X %02X %02X %02X",
-			            (unsigned)raw[0], (unsigned)raw[1], (unsigned)raw[2],
-			            (unsigned)raw[3], (unsigned)raw[4]);
+			OLED_Printf(1, 36, OLED_6X8, "Raw:%02X %02X %02X %02X %02X",(unsigned)raw[0], (unsigned)raw[1], (unsigned)raw[2],(unsigned)raw[3], (unsigned)raw[4]);
 		}
 
 		if (dht_status == DHT11_OK)
@@ -208,6 +225,14 @@ void Display(void)//给屏幕留的显示函数
 		{
 			OLED_ReverseArea(64, 24, 6 * 4, 8);
 		}
+		else if (Mode == ST_STAR)
+		{
+			OLED_ReverseArea(1, 24, 6 * 4, 8);
+		}
+		else if (Mode == ST_FIXED)
+		{
+			OLED_ReverseArea(64, 24, 6 * 5, 8);
+		}
 	}
 }
 
@@ -227,11 +252,21 @@ void StopAndClear(void)      //停车同时清控制状态
     circle.ErrorInt=0;  circle.Error0=0;  circle.Error1=0;
     square.ErrorInt=0;  square.Error0=0;  square.Error1=0;
     oval.ErrorInt=0;    oval.Error0=0;    oval.Error1=0;
+	star.ErrorInt=0;    star.Error0=0;    star.Error1=0;
+
+
 
     count1=0;  count3=0;
     line_lost_ms=0;
     DeltaSpeed=0;
 	
+}
+
+static void Fixed_Reset(void)	//定距特供清零
+{
+    left_pulse  = 0;
+    right_pulse = 0;
+    pulse       = 0;
 
 }
 
@@ -251,6 +286,10 @@ void Key_Get(void)
 			 if (Start == 0)
 				{
 					StopAndClear();
+					if(Mode == ST_FIXED)
+					{
+						Fixed_Reset();
+					}
 					Start = 1;
 				}
 			break;
@@ -311,12 +350,41 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 				
 				encoder_cnt=Encoder_GetLeftCnt();//读TIM3
 
-				Leftspeed.Actual=(int16_t)(encoder_cnt-encoder_last);//左轮测速(这种后就不用__HAL_is那个方向检查)
+				int16_t leftdelta = (int16_t)(encoder_cnt-encoder_last);//左轮测速(这种后就不用__HAL_is那个方向检查)
+				int16_t rightdelat = (int16_t)Encoder_GetRightSpeed(&encoder_cnt1);//右轮测速
+
+				Leftspeed.Actual = (float)leftdelta;
+				Rightspeed.Actual = (float)rightdelat;
+
+				left_pulse += ((leftdelta < 0) ? -leftdelta : leftdelta );
+				right_pulse += ((rightdelat < 0) ? -rightdelat : rightdelat);
+				pulse = (left_pulse + right_pulse ) / 2;			//获得脉冲数
 
 				encoder_last=encoder_cnt;//更新基准
-			
-				Rightspeed.Actual = Encoder_GetRightSpeed(&encoder_cnt1);//右轮测速
-				
+
+
+				if(Mode == ST_FIXED)		//定距不需要循迹所以塞在了速度环里
+				{
+					left_pulse += ((leftdelta < 0) ? -leftdelta : leftdelta );
+					right_pulse += ((rightdelat < 0) ? -rightdelat : rightdelat);
+					pulse = (left_pulse + right_pulse ) / 2;			//获得脉冲数
+
+					if(Start)
+					{
+						if(pulse < FIXED_PULSES_PER_METER && pulse > FIXED_PULSES_BREAK )//在减速段减速准备停车
+						{
+							Leftspeed.Target = FIXED_MIN_SPEED;
+							Rightspeed.Target = FIXED_MIN_SPEED;
+						}
+
+						if(pulse >= FIXED_PULSES_PER_METER)							//达到最大值停车
+						{
+							StopAndClear();
+						}
+
+					}
+
+				}
 
 				Leftspeed.Target=STANDARD_SPEED-DeltaSpeed/2;//DeltaSpeed可以是负数，加减无所谓，已经判断转向了
 				Rightspeed.Target=STANDARD_SPEED+DeltaSpeed/2;
@@ -324,7 +392,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 				pid_compute(&Leftspeed);	//计算pid
 				pid_compute(&Rightspeed);
 
-				Set_LeftMotor(Leftspeed.Out);//差速记得写
+				Set_LeftMotor(Leftspeed.Out);//差速
 				Set_RightMotor(Rightspeed.Out);
 
 				Dist=(float)(encoder_cnt+encoder_cnt0)/2;//？此为何物
@@ -338,7 +406,12 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 				count3=0;
 				LT_Sensor_Get(Sensor_Data);//读灰度
 
-				if((Sensor_Data[0]||Sensor_Data[1]||Sensor_Data[2]||Sensor_Data[3]||Sensor_Data[4])==0)
+				if (Mode == ST_FIXED)//定距模式屏蔽循迹
+				{
+					DeltaSpeed   = 0.0;
+					line_lost_ms = 0;
+				}
+				else if((Sensor_Data[0]||Sensor_Data[1]||Sensor_Data[2]||Sensor_Data[3]||Sensor_Data[4])==0)//脱线检查
 				{
 					line_lost_ms += 10;   
 					if(line_lost_ms >= 200)//持续200ms才认为脱线
@@ -350,46 +423,48 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 						Mode=ST_FAULT;
 					}
 				}
-				else{
-
-				line_lost_ms=0;   
-				square.Actual=Sensor_Data[0]*(-2)+Sensor_Data[1]*(-1)+Sensor_Data[2]*(0)+Sensor_Data[3]*(1)+Sensor_Data[4]*(2);//权重计算
-				oval.Actual=Sensor_Data[0]*(-2)+Sensor_Data[1]*(-1)+Sensor_Data[2]*(0)+Sensor_Data[3]*(1)+Sensor_Data[4]*(2);
-				circle.Actual=Sensor_Data[0]*(-2)+Sensor_Data[1]*(-1)+Sensor_Data[2]*(0)+Sensor_Data[3]*(1)+Sensor_Data[4]*(2);
-				star.Actual=Sensor_Data[0]*(-2)+Sensor_Data[1]*(-1)+Sensor_Data[2]*(0)+Sensor_Data[3]*(1)+Sensor_Data[4]*(2);
-
-				switch (Mode)							//这里放循迹环
+				else
 				{
-					case ST_STAIGHT:
-						DeltaSpeed=0;
-						break;
-					case ST_CIRCLE:pid_compute(&circle);
-						DeltaSpeed=(float)(circle.Out*SPEED_RAGE/circle.OutMax);//因为最大和最小一般是相反数所以我偷懒了
-						break;
-					case ST_SQUARE:pid_compute(&square);
-						DeltaSpeed=(float)(square.Out*SPEED_RAGE/square.OutMax);
-						break;
-					case ST_OVAL:pid_compute(&oval);
-						DeltaSpeed=(float)(oval.Out*SPEED_RAGE/oval.OutMax);
-						break;
-					case ST_STAR:pid_compute(&star);
-						DeltaSpeed=(float)(star.Out*SPEED_RAGE/star.OutMax);
-						break;
-					default:
-						break;
-				}
+
+					line_lost_ms=0;   
+					square.Actual=Sensor_Data[0]*(-2)+Sensor_Data[1]*(-1)+Sensor_Data[2]*(0)+Sensor_Data[3]*(1)+Sensor_Data[4]*(2);//权重计算
+					oval.Actual=Sensor_Data[0]*(-2)+Sensor_Data[1]*(-1)+Sensor_Data[2]*(0)+Sensor_Data[3]*(1)+Sensor_Data[4]*(2);
+					circle.Actual=Sensor_Data[0]*(-2)+Sensor_Data[1]*(-1)+Sensor_Data[2]*(0)+Sensor_Data[3]*(1)+Sensor_Data[4]*(2);
+					star.Actual=Sensor_Data[0]*(-2)+Sensor_Data[1]*(-1)+Sensor_Data[2]*(0)+Sensor_Data[3]*(1)+Sensor_Data[4]*(2);
+
+					switch (Mode)
+					{
+						case ST_STAIGHT:
+							DeltaSpeed=0;
+							break;
+						case ST_CIRCLE:pid_compute(&circle);
+							DeltaSpeed=(float)(circle.Out*SPEED_RAGE/circle.OutMax);//因为最大和最小一般是相反数所以我偷懒了
+							break;
+						case ST_SQUARE:pid_compute(&square);
+							DeltaSpeed=(float)(square.Out*SPEED_RAGE/square.OutMax);
+							break;
+						case ST_OVAL:pid_compute(&oval);
+							DeltaSpeed=(float)(oval.Out*SPEED_RAGE/oval.OutMax);
+							break;
+						case ST_STAR:pid_compute(&star);
+							DeltaSpeed=(float)(star.Out*SPEED_RAGE/star.OutMax);
+							break;
+						default:
+							break;
+					}
 				}
 			}
 		}
 		
 	}
 }
+
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
 	 if (GPIO_Pin != ENC2_A_Pin && GPIO_Pin != ENC2_B_Pin)//依旧良好习惯
         return;
 
-    uint32_t pins = GPIOB->IDR;//快速读取
+    uint32_t pins = GPIOB->IDR;//快速读取，确保读取数据属于同一个瞬间
     int a = (pins & ENC2_A_Pin) != 0;//分辨对应引脚
     int b = (pins & ENC2_B_Pin) != 0;
 
