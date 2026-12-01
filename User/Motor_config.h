@@ -5,7 +5,8 @@
 #define SPEED_FULL              50.0f     //速度满量程
 #define SPEED_SCALE             (SPEED_FULL / SPEED_V100)
 
-#define STANDARD_SPEED          35.0      //巡航目标（0~50 标度，35≈70%满速）
+#define STANDARD_SPEED          20.0      //巡航目标（0~50 标度）
+#define STRAIGHT_LEFT_SPEED_FACTOR 0.93f  //default 模式左轮目标速度倍率
 #define SPEED_RAGE              20.0      //差速上限（同 0~50 标度）
 #define FIXED_PULSES_PER_METER   7000     //每米脉冲（实测）
 #define FIXED_MIN_SPEED         (2.0f * SPEED_SCALE) //末端最低速度，原 2 counts/5ms
