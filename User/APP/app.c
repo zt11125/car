@@ -13,8 +13,6 @@
 #include "Beep.h"
 #include <stdio.h>
 
-#define LINE_LOST_TIMEOUT_MS 500U
-
 volatile uint16_t count1,count3;
 volatile uint8_t Mode=ST_STAIGHT,Start=0;//START为0时强制进入s0，为1时取消状态位固定
 float DeltaSpeed;
@@ -31,6 +29,10 @@ static uint32_t last_uart_tick = 0;
 static uint16_t line_lost_ms = 0;
 char line[20] = "";
 
+/* 实际送到电机的总占空比（前馈 + PID），供 OLED 显示 */
+static volatile int16_t g_duty_l = 0;
+static volatile int16_t g_duty_r = 0;
+
 static uint32_t left_pulse  = 0;
 static uint32_t right_pulse = 0;
 static uint32_t pulse       = 0;
@@ -43,9 +45,9 @@ static uint8_t  run_timeout      = 0;
 
 PID_t circle=
 {
-	.kp=25.0f,
+	.kp=30.0f,
 	.ki=0.0f,
-	.kd=8.0f,
+	.kd=3.0f,
 	.Target=0,//轨迹环要居中
 	.OutMax=100,
 	.OutMin=-100
@@ -82,23 +84,23 @@ PID_t star=
 };
 PID_t Leftspeed=//双环轨迹加速度再加个位置环
 {
-	.kp=0.60f,
-	.ki=0.004f,
+	.kp=SPEED_KP,
+	.ki=SPEED_KI,
 	.kd=0.0f,
 	.OutMax=100,
-	.OutMin=0
+	.OutMin=SPEED_OUT_MIN
 };
 PID_t Rightspeed=
 {
-	.kp=0.60f,
-	.ki=0.004f,
+	.kp=SPEED_KP,
+	.ki=SPEED_KI,
 	.kd=0.0f,
 	.OutMax=100,
-	.OutMin=0
+	.OutMin=SPEED_OUT_MIN
 };
 PID_t PosPID =
 {
-    .kp = 0.030f,
+    .kp = 0.03f,
     .ki = 0.0f,
     .kd = 0.0f,
     .Target = 0,
@@ -106,6 +108,54 @@ PID_t PosPID =
     .OutMax = 50,       //最大速度
     .OutMin = 0         //不可以倒车
 };
+
+/* 速度前馈表：v 单位 counts/5ms，duty 单位 %
+ * 40/50 两行按 “40 -> 12.2、50 -> 13.1” 排列；
+ * 如果你实测的 40/50 与这里相反，请对调这两行。
+ * 最后一点用 SPEED_V100（100% 占空比时的实测速度）。 */
+typedef struct
+{
+	float v;
+	float duty;
+} FfPoint;
+
+static const FfPoint FF_L[] =
+{
+	{  0.0f,  15.5f},
+	{  3.0f,  20.0f},
+	{  5.0f,  30.0f},
+	{ 12.2f,  40.0f},
+	{ 13.1f,  50.0f},
+	{ SPEED_V100, 100.0f},
+};
+
+static const FfPoint FF_R[] =
+{
+	{  0.0f,  16.0f},
+	{  2.0f,  20.0f},
+	{  6.0f,  30.0f},
+	{ 11.7f,  40.0f},
+	{ 13.4f,  50.0f},
+	{ SPEED_V100, 100.0f},
+};
+
+static float ff_lookup(const FfPoint *tab, int n, float v)
+{
+	int i;
+	if (v <= tab[0].v)
+	{
+		return tab[0].duty;
+	}
+	for (i = 1; i < n; i++)
+	{
+		if (v <= tab[i].v)
+		{
+			float k = (v - tab[i - 1].v) / (tab[i].v - tab[i - 1].v);
+			return tab[i - 1].duty + k * (tab[i].duty - tab[i - 1].duty);
+		}
+	}
+	return tab[n - 1].duty;
+}
 
 void App_Init(void)//所有外接需要初始值的初始化部分
 {
@@ -157,8 +207,8 @@ void Display(void)//给屏幕留的显示函数
 	{
 		left_target = Leftspeed.Target;
 		right_target = Rightspeed.Target;
-		left_pwm = Leftspeed.Out;
-		right_pwm = Rightspeed.Out;
+		left_pwm = g_duty_l;
+		right_pwm = g_duty_r;
 	}
 	oled_left_speed_sum = 0;
 	oled_right_speed_sum = 0;
@@ -330,6 +380,8 @@ void StopAndClear(void)      //停车同时清控制状态
     Start=0;                      
     Set_LeftMotor(0);
     Set_RightMotor(0);
+    g_duty_l = 0;
+    g_duty_r = 0;
 
     encoder_last = Encoder_GetLeftCnt();          
     (void)Encoder_GetRightSpeed(&encoder_cnt1);
@@ -410,6 +462,7 @@ void Key_Get(void)
 		
 		 case 3:			//停车
 				StopAndClear();
+				Beep(100);
 				break;
 
 		 case 1: 					//启动
@@ -417,11 +470,13 @@ void Key_Get(void)
 				{
 					StopAndClear();
 					Run_Reset();
+					Beep(100);
 					Start = 1;
 				}
 			else
 				{
 					StopAndClear();
+					Beep(100);
 					Start = 0;
 				}
 			break;
@@ -481,8 +536,8 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 
 			/*速度环部分(5ms)*/
 
-			if(count1>=5)//5ms
-			{	
+			if(count1>=5)//1ms
+			{		
 				count1=0;
 				
 				encoder_cnt=Encoder_GetLeftCnt();//读TIM3
@@ -490,11 +545,24 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 				int16_t leftdelta = (int16_t)(encoder_cnt-encoder_last);//左轮测速(这种后就不用__HAL_is那个方向检查)
 				int16_t rightdelat = (int16_t)Encoder_GetRightSpeed(&encoder_cnt1);//右轮测速
 
+#ifdef SPEED_CALIB_DUTY
+				/* 标定模式：开环固定占空比，OLED 显示原始 counts/5ms */
 				Leftspeed.Actual = (float)leftdelta;
-				Rightspeed.Actual = -(float)rightdelat;//右轮编码器前进计负，反馈统一为前进计正
-
+				Rightspeed.Actual = -(float)rightdelat;
 				oled_left_speed_sum += leftdelta;
 				oled_right_speed_sum -= rightdelat;
+				oled_speed_samples++;
+				encoder_last = encoder_cnt;
+				Set_LeftMotor(SPEED_CALIB_DUTY);
+				Set_RightMotor(SPEED_CALIB_DUTY);
+				return;
+#endif
+
+				Leftspeed.Actual = (float)leftdelta * SPEED_SCALE;
+				Rightspeed.Actual = -(float)rightdelat * SPEED_SCALE;//右轮编码器前进计负，反馈统一为前进计正
+
+				oled_left_speed_sum += (int32_t)((float)leftdelta * SPEED_SCALE);
+				oled_right_speed_sum -= (int32_t)((float)rightdelat * SPEED_SCALE);
 				oled_speed_samples++;
 
 				encoder_last=encoder_cnt;//更新基准
@@ -523,15 +591,17 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 				float different = DeltaSpeed;		//避免改原始值
 
 				
-
 				if(run_target_pulse != 0)
 				{
 					PosPID.Target = (float)run_target_pulse;
 					PosPID.Actual = (float)pulse;
 					pid_compute(&PosPID);
 
+					if((float)PosPID.Out < base_speed)
+					{
 					base_speed = (float)PosPID.Out;//基础值改变
-
+					}
+					
 					if(base_speed < FIXED_MIN_SPEED)
 					{
 						base_speed = FIXED_MIN_SPEED;//边界控制
@@ -555,8 +625,30 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 				pid_compute(&Leftspeed);	//计算pid
 				pid_compute(&Rightspeed);
 
-				Set_LeftMotor(Leftspeed.Out);//差速
-				Set_RightMotor(Rightspeed.Out);
+				/* 前馈：目标速度 -> 基础占空比；PID 输出只做微调 */
+				float v_l = Leftspeed.Target  / SPEED_SCALE;
+				float v_r = Rightspeed.Target / SPEED_SCALE;
+
+				float ff_l = (Leftspeed.Target > 0.1f)
+				           ? ff_lookup(FF_L, (int)(sizeof(FF_L) / sizeof(FF_L[0])), v_l)
+				           : 0.0f;
+				float ff_r = (Rightspeed.Target > 0.1f)
+				           ? ff_lookup(FF_R, (int)(sizeof(FF_R) / sizeof(FF_R[0])), v_r)
+				           : 0.0f;
+
+				int16_t duty_l = (int16_t)(ff_l + (float)Leftspeed.Out);
+				int16_t duty_r = (int16_t)(ff_r + (float)Rightspeed.Out);
+
+				if (duty_l < 0)   duty_l = 0;
+				if (duty_l > 100) duty_l = 100;
+				if (duty_r < 0)   duty_r = 0;
+				if (duty_r > 100) duty_r = 100;
+
+				g_duty_l = duty_l;
+				g_duty_r = duty_r;
+
+				Set_LeftMotor(duty_l);//差速
+				Set_RightMotor(duty_r);
 
 				Dist=(float)(encoder_cnt+encoder_cnt0)/2;//？此为何物
 
@@ -569,7 +661,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 
 			/*循迹环部分*/
 
-			if(count3>=10)//10ms
+			if(count3>=10)//5ms
 			{
 				count3=0;
 
@@ -585,6 +677,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 					line_lost_ms += 10;   
 					if (line_lost_ms >= LINE_LOST_TIMEOUT_MS)
 					{
+						Beep(100);
 						Start=0;
 						Set_LeftMotor(0);
 						Set_RightMotor(0);
@@ -598,8 +691,8 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 					line_lost_ms=0;   
 
 					// 黑线读 1，按从左到右的 -2、-1、0、1、2 加权。
-					int line_position = -2 * Sensor_Data[0] - Sensor_Data[1]
-					                    + Sensor_Data[3] + 2 * Sensor_Data[4];
+					int line_position = 2 * Sensor_Data[0] + Sensor_Data[1]
+					                    - Sensor_Data[3] - 2 * Sensor_Data[4];
 					square.Actual = line_position;
 					oval.Actual = line_position;
 					circle.Actual = line_position;
