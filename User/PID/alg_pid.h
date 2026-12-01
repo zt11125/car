@@ -9,8 +9,8 @@ typedef struct
 	float kp;           //比例系数
 	float ki;			//积分系数
 	float kd;			//微分系数
-	int16_t Error0;		//本次误差
-	int16_t Error1;		//上次误差
+	int32_t Error0;		//本次误差
+	int32_t Error1;		//上次误差
 	float ErrorInt;		//误差累积
 	int16_t OutMax;		//输出上限
 	int16_t OutMin;		//输出下限
