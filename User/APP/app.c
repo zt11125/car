@@ -619,8 +619,12 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 					different *= ramp;
 				}
 
-				Leftspeed.Target=base_speed-different/2.0;	//DeltaSpeed可以是负数，加减无所谓，已经判断转向了
-				Rightspeed.Target=base_speed+different/2.0;	
+				Leftspeed.Target = base_speed - different / 2.0;
+				Rightspeed.Target = base_speed + different / 2.0;
+				if (Mode == ST_STAIGHT)
+				{
+					Leftspeed.Target *= STRAIGHT_LEFT_SPEED_FACTOR;
+				}
 
 				pid_compute(&Leftspeed);	//计算pid
 				pid_compute(&Rightspeed);
