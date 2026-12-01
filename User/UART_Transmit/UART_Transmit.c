@@ -2,7 +2,7 @@
 
 void UART_SendTemperature(void)
 {
-    char buf[32] = "";//z字符串
+    char buf[32] = "";//字符串
     float  temper;
 
     temper =  DHT11_GetTemperature();//获取温度

@@ -14,13 +14,13 @@ void pid_compute(PID_t* PID_Data)
 	
 
 
-	if(ki*PID_Data->ErrorInt>20)//积分限幅
+	if(ki*PID_Data->ErrorInt>15)//积分限幅
 
-		PID_Data->ErrorInt=20.0f/ki;
+		PID_Data->ErrorInt=15.0f/ki;
 	
-		else if(ki*PID_Data->ErrorInt<-20)						
+		else if(ki*PID_Data->ErrorInt<-15)						
 
-			PID_Data->ErrorInt=-20.0f/ki;
+			PID_Data->ErrorInt=-15.0f/ki;
 	
 
 
