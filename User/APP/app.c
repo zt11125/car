@@ -29,7 +29,6 @@ static uint32_t last_uart_tick = 0;
 static uint16_t line_lost_ms = 0;
 char line[20] = "";
 
-/* 实际送到电机的总占空比（前馈 + PID），供 OLED 显示 */
 static volatile int16_t g_duty_l = 0;
 static volatile int16_t g_duty_r = 0;
 
@@ -109,10 +108,7 @@ PID_t PosPID =
     .OutMin = 0         //不可以倒车
 };
 
-/* 速度前馈表：v 单位 counts/5ms，duty 单位 %
- * 40/50 两行按 “40 -> 12.2、50 -> 13.1” 排列；
- * 如果你实测的 40/50 与这里相反，请对调这两行。
- * 最后一点用 SPEED_V100（100% 占空比时的实测速度）。 */
+
 typedef struct
 {
 	float v;
@@ -406,7 +402,6 @@ void StopAndClear(void)      //停车同时清控制状态
     count1=0;  count3=0;
     line_lost_ms=0;
     DeltaSpeed=0;
-	
 }
 
 static uint32_t Run_TargetPulse(void)//确认本轮目标脉冲
@@ -545,18 +540,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 				int16_t leftdelta = (int16_t)(encoder_cnt-encoder_last);//左轮测速(这种后就不用__HAL_is那个方向检查)
 				int16_t rightdelat = (int16_t)Encoder_GetRightSpeed(&encoder_cnt1);//右轮测速
 
-#ifdef SPEED_CALIB_DUTY
-				/* 标定模式：开环固定占空比，OLED 显示原始 counts/5ms */
-				Leftspeed.Actual = (float)leftdelta;
-				Rightspeed.Actual = -(float)rightdelat;
-				oled_left_speed_sum += leftdelta;
-				oled_right_speed_sum -= rightdelat;
-				oled_speed_samples++;
-				encoder_last = encoder_cnt;
-				Set_LeftMotor(SPEED_CALIB_DUTY);
-				Set_RightMotor(SPEED_CALIB_DUTY);
-				return;
-#endif
 
 				Leftspeed.Actual = (float)leftdelta * SPEED_SCALE;
 				Rightspeed.Actual = -(float)rightdelat * SPEED_SCALE;//右轮编码器前进计负，反馈统一为前进计正
@@ -626,10 +609,24 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 					Leftspeed.Target *= STRAIGHT_LEFT_SPEED_FACTOR;
 				}
 
+
+				float int_l = Leftspeed.ErrorInt;
+				float int_r = Rightspeed.ErrorInt;
+
 				pid_compute(&Leftspeed);	//计算pid
 				pid_compute(&Rightspeed);
 
-				/* 前馈：目标速度 -> 基础占空比；PID 输出只做微调 */
+
+				if (Leftspeed.Error0 > SPEED_INT_BAND || Leftspeed.Error0 < -SPEED_INT_BAND)
+				{
+					Leftspeed.ErrorInt = int_l;
+				}
+				if (Rightspeed.Error0 > SPEED_INT_BAND || Rightspeed.Error0 < -SPEED_INT_BAND)
+				{
+					Rightspeed.ErrorInt = int_r;
+				}
+
+				
 				float v_l = Leftspeed.Target  / SPEED_SCALE;
 				float v_r = Rightspeed.Target / SPEED_SCALE;
 
@@ -704,7 +701,8 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 
 					switch (Mode)
 					{
-						case ST_CIRCLE:pid_compute(&circle);
+						case ST_CIRCLE:
+							pid_compute(&circle);
 							DeltaSpeed=(float)circle.Out * SPEED_RAGE / circle.OutMax;//因为最大和最小一般是相反数所以我偷懒了
 							break;
 						case ST_SQUARE:pid_compute(&square);
@@ -719,6 +717,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 						default:
 							break;
 					}
+
 				}
 			}
 		}
