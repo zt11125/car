@@ -106,7 +106,7 @@ static uint8_t DHT11_Rec_Byte(uint8_t *value)
 static DHT11_Status DHT11_ReadData(uint8_t data[5])
 {
     uint8_t i;
-    uint32_t primask;
+    uint32_t basepri;
     DHT11_Status status;
 
     /*输出拉低18ms*/
@@ -114,8 +114,10 @@ static DHT11_Status DHT11_ReadData(uint8_t data[5])
     HAL_GPIO_WritePin(DHT11_GPIO_Port, DHT11_Pin, GPIO_PIN_RESET);
     HAL_Delay(20);
 
-    primask = __get_PRIMASK();
-    __disable_irq();
+    // 屏蔽 TIM1 及更低优先级的中断，保留优先级更高的编码器 EXTI。
+    basepri = __get_BASEPRI();
+    uint32_t control_priority = NVIC_GetPriority(TIM1_UP_IRQn);
+    __set_BASEPRI_MAX(control_priority << (8U - __NVIC_PRIO_BITS));
 
     HAL_GPIO_WritePin(DHT11_GPIO_Port, DHT11_Pin, GPIO_PIN_SET);//总线释放
     DHT11_SetInput();
@@ -145,7 +147,7 @@ static DHT11_Status DHT11_ReadData(uint8_t data[5])
         ? DHT11_OK : DHT11_BAD_CHECKSUM;
 
 done:
-    __set_PRIMASK(primask);
+    __set_BASEPRI(basepri);
     return status;
 }
 

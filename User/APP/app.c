@@ -7,35 +7,47 @@
 #include "bsp_encoder.h"
 #include "bsp_motor.h"
 #include "Motor_config.h"
-#include "bsp_dht11.h"
 #include "bsp_led.h"
-#include "UART_Transmit.h"
 #include "Beep.h"
 #include <stdio.h>
+
+// #include "bsp_dht11.h"
+// #include "UART_Transmit.h"
 
 volatile uint16_t count1,count3;
 volatile uint8_t Mode=ST_STAIGHT,Start=0;//START为0时强制进入s0，为1时取消状态位固定
 float DeltaSpeed;
-float Dist;//距离
-volatile uint16_t encoder_cnt,encoder_last;
+static uint16_t encoder_last;
 volatile int16_t encoder_cnt1=0;
 uint16_t Sensor_Data[5];
 static uint32_t last_oled_tick = 0;
-// OLED 每帧累加带方向的速度样本，速度环仍使用每拍的数据。
+
+// OLED 累加编码器脉冲，求平均后再换算速度。
 static volatile int32_t oled_left_speed_sum = 0;
 static volatile int32_t oled_right_speed_sum = 0;
 static volatile uint32_t oled_speed_samples = 0;
-static uint32_t last_uart_tick = 0;
+// static uint32_t last_uart_tick = 0;
 static uint16_t line_lost_ms = 0;
+// static const char *volatile fault_message = "LINE LOST";
 char line[20] = "";
 
-static volatile int16_t g_duty_l = 0;
+// static volatile int16_t g_duty_l = 0;
 static volatile int16_t g_duty_r = 0;
 
 static uint32_t left_pulse  = 0;
 static uint32_t right_pulse = 0;
 static uint32_t pulse       = 0;
-
+// static int32_t straight_pulse_error = 0;
+// static uint32_t straight_left_forward_ms = 0;
+// static uint32_t straight_right_forward_ms = 0;
+// static volatile int32_t right_nonforward_counts = 0;
+// static volatile int16_t fault_right_duty = -1;
+static int8_t right_encoder_direction = 0;
+static int32_t right_encoder_probe_count = 0;
+// static volatile uint32_t right_encoder_a_edges = 0;
+// static volatile uint32_t right_encoder_b_edges = 0;
+// static uint32_t right_forward_a_edges = 0;
+// static uint32_t right_forward_b_edges = 0;
 static uint32_t run_target_pulse = 0;
 static uint32_t run_start_tick   = 0;
 static uint32_t run_time_ms      = 0;
@@ -83,19 +95,19 @@ PID_t star=
 };
 PID_t Leftspeed=//双环轨迹加速度再加个位置环
 {
-	.kp=SPEED_KP,
+	.kp=SPEED_CH1_KP,
 	.ki=SPEED_KI,
-	.kd=0.0f,
+	.kd=SPEED_KD,
 	.OutMax=100,
-	.OutMin=SPEED_OUT_MIN
+	.OutMin=0
 };
 PID_t Rightspeed=
 {
-	.kp=SPEED_KP,
+	.kp=SPEED_CH2_KP,
 	.ki=SPEED_KI,
-	.kd=0.0f,
+	.kd=SPEED_KD,
 	.OutMax=100,
-	.OutMin=SPEED_OUT_MIN
+	.OutMin=0
 };
 PID_t PosPID =
 {
@@ -109,55 +121,105 @@ PID_t PosPID =
 };
 
 
-typedef struct
-{
-	float v;
-	float duty;
-} FfPoint;
+// typedef struct
+// {
+	// float v;
+	// float duty;
+// } FfPoint;
 
-static const FfPoint FF_L[] =
-{
-	{  0.0f,  15.5f},
-	{  3.0f,  20.0f},
-	{  5.0f,  30.0f},
-	{ 12.2f,  40.0f},
-	{ 13.1f,  50.0f},
-	{ SPEED_V100, 100.0f},
-};
+// static const FfPoint FF_L[] =
+// {
+	// {  0.0f,  15.5f},
+	// {  3.0f,  20.0f},
+	// {  5.0f,  30.0f},
+	// { 12.2f,  40.0f},
+	// { 13.1f,  50.0f},
+	// { SPEED_V100, 100.0f},
+// };
 
-static const FfPoint FF_R[] =
-{
-	{  0.0f,  16.0f},
-	{  2.0f,  20.0f},
-	{  6.0f,  30.0f},
-	{ 11.7f,  40.0f},
-	{ 13.4f,  50.0f},
-	{ SPEED_V100, 100.0f},
-};
+// static const FfPoint FF_R[] =
+// {
+	// {  0.0f,  16.0f},
+	// {  2.0f,  20.0f},
+	// {  6.0f,  30.0f},
+	// { 11.7f,  40.0f},
+	// { 13.4f,  50.0f},
+	// { SPEED_V100, 100.0f},
+// };
 
-static float ff_lookup(const FfPoint *tab, int n, float v)
+// static float ff_lookup(const FfPoint *tab, int n, float v)
+// {
+	// int i;
+	// if (v <= tab[0].v)
+	// {
+		// return tab[0].duty;
+	// }
+	// for (i = 1; i < n; i++)
+	// {
+		// if (v <= tab[i].v)
+		// {
+			// float k = (v - tab[i - 1].v) / (tab[i].v - tab[i - 1].v);
+			// return tab[i - 1].duty + k * (tab[i].duty - tab[i - 1].duty);
+		// }
+	// }
+	// return tab[n - 1].duty;
+// }
+
+static void apply_motor_duty(int16_t left, int16_t right)
 {
-	int i;
-	if (v <= tab[0].v)
-	{
-		return tab[0].duty;
-	}
-	for (i = 1; i < n; i++)
-	{
-		if (v <= tab[i].v)
-		{
-			float k = (v - tab[i - 1].v) / (tab[i].v - tab[i - 1].v);
-			return tab[i - 1].duty + k * (tab[i].duty - tab[i - 1].duty);
-		}
-	}
-	return tab[n - 1].duty;
+	// g_duty_l = left;
+	g_duty_r = right;
+	Set_LeftMotor(left);
+	Set_RightMotor(right);
 }
+
+// static int16_t speed_duty(PID_t *pid, const FfPoint *table, int points, int16_t limit)
+// {
+	// float previous_integral = pid->ErrorInt;
+	// pid_compute(pid);
+	// if (pid->Error0 > SPEED_INT_BAND || pid->Error0 < -SPEED_INT_BAND)
+		// pid->ErrorInt = previous_integral;
+
+	// float feedforward = pid->Target > 0.1f ? ff_lookup(table, points, pid->Target / SPEED_SCALE) : 0.0f;
+	// int16_t duty = (int16_t)(feedforward + pid->Out);
+	// if (duty < 0) return 0;
+	// if (duty > limit) return limit;
+	// return duty;
+// }
+
+static int32_t right_forward_delta(int16_t raw_delta, uint32_t elapsed_ms)
+{
+	if ((elapsed_ms < START_RAMP_MS || right_encoder_direction == 0) && g_duty_r > 0)
+	{
+		// 起步期间允许连续反向计数纠正先前的极性判断。
+		if ((raw_delta > 0 && right_encoder_probe_count < 0) ||
+		    (raw_delta < 0 && right_encoder_probe_count > 0))
+			right_encoder_probe_count = 0;
+		right_encoder_probe_count += raw_delta;
+		if (right_encoder_probe_count >= RIGHT_ENCODER_DIRECTION_PULSES)
+			right_encoder_direction = 1;
+		else if (right_encoder_probe_count <= -RIGHT_ENCODER_DIRECTION_PULSES)
+			right_encoder_direction = -1;
+	}
+	return (int32_t)raw_delta * right_encoder_direction;
+}
+
+// static const char *right_encoder_fault_message(void)
+// {
+	// uint8_t a_seen = right_encoder_a_edges != right_forward_a_edges;
+	// uint8_t b_seen = right_encoder_b_edges != right_forward_b_edges;
+	// if (!a_seen)
+		// return b_seen ? "ENC R NO A" : "ENC R NO EDGE";
+	// if (!b_seen)
+		// return "ENC R NO B";
+	// return right_encoder_direction == 0 ? "ENC R NO DIR" : "ENC R NO FWD";
+// }
 
 void App_Init(void)//所有外接需要初始值的初始化部分
 {
 
 	LED_Init();
-    DHT11_Init();
+    // DHT11_Init();
 
 	if (OLED_Init() == HAL_OK)
     {
@@ -174,19 +236,38 @@ void App_Init(void)//所有外接需要初始值的初始化部分
 }
 
 
-static void Display_Env(DHT11_Status st)//温度湿度永远显示，不用全塞display，降低耦合度
-{
-    if (st == DHT11_OK)
-    {
-        OLED_Printf(1, 48, OLED_6X8, "Temp:%.1f C", (double)DHT11_GetTemperature());
-        OLED_Printf(1, 56, OLED_6X8, "RH:%.1f %%", (double)DHT11_GetHumidity());
-    }
-    else
-    {
-        OLED_Printf(1, 48, OLED_6X8, "Temp:--");
-        OLED_Printf(1, 56, OLED_6X8, "RH:--");
-    }
-}
+// static void Display_Env(void)
+// {
+    // DHT11_Status st = DHT11_GetStatus();
+    // if (st == DHT11_OK)
+    // {
+        // OLED_Printf(1, 48, OLED_6X8, "Temp:%.1f C", (double)DHT11_GetTemperature());
+        // OLED_Printf(1, 56, OLED_6X8, "RH:%.1f %%", (double)DHT11_GetHumidity());
+    // }
+    // else
+    // {
+        // OLED_Printf(1, 48, OLED_6X8, "Temp:--");
+        // OLED_Printf(1, 56, OLED_6X8, "RH:--");
+    // }
+
+    // if (!Start && Mode != ST_FAULT && !lap_done && (st == DHT11_OK || st == DHT11_BAD_CHECKSUM))
+    // {
+        // const uint8_t *raw = DHT11_GetRawData();
+        // OLED_Printf(1, 32, OLED_6X8, "Raw:%02X %02X %02X %02X %02X",
+                    // (unsigned)raw[0], (unsigned)raw[1], (unsigned)raw[2],
+                    // (unsigned)raw[3], (unsigned)raw[4]);
+    // }
+// }
+
+// static void Format_EnvWarning(void)
+// {
+    // static const char *const warning[] = { "NO RESP", "RESP TIME", "DATA TIME" };
+    // DHT11_Status st = DHT11_GetStatus();
+    // if (st >= DHT11_NO_RESPONSE && st <= DHT11_DATA_TIMEOUT)
+        // snprintf(line, sizeof(line), "DHT %s", warning[st - DHT11_NO_RESPONSE]);
+    // else if (DHT11_IsOverTemp())
+        // snprintf(line, sizeof(line), "OVER TEMP %dC", (int)DHT11_GetTemperature());
+// }
 
 void Display(void)//给屏幕留的显示函数
 {
@@ -197,14 +278,14 @@ void Display(void)//给屏幕留的显示函数
 	uint32_t speed_samples = oled_speed_samples;
 	float left_target = 0.0f;
 	float right_target = 0.0f;
-	int left_pwm = 0;
-	int right_pwm = 0;
+	// int left_pwm = 0;
+	// int right_pwm = 0;
 	if (Start)
 	{
 		left_target = Leftspeed.Target;
 		right_target = Rightspeed.Target;
-		left_pwm = g_duty_l;
-		right_pwm = g_duty_r;
+		// left_pwm = g_duty_l;
+		// right_pwm = g_duty_r;
 	}
 	oled_left_speed_sum = 0;
 	oled_right_speed_sum = 0;
@@ -215,50 +296,34 @@ void Display(void)//给屏幕留的显示函数
 	float right_display_speed = 0.0f;
 	if (speed_samples != 0)
 	{
-		left_display_speed = (float)left_speed_sum / speed_samples;
-		right_display_speed = (float)right_speed_sum / speed_samples;
+		left_display_speed = (float)left_speed_sum * SPEED_SCALE / speed_samples;
+		right_display_speed = (float)right_speed_sum * SPEED_SCALE / speed_samples;
 	}
-
-	static const char *const dht_status_text[] =
-	{
-		[DHT11_WAITING] = "WAIT",
-		[DHT11_OK] = "OK",
-		[DHT11_NO_RESPONSE] = "NO RESP",
-		[DHT11_RESPONSE_TIMEOUT] = "RESP TIME",
-		[DHT11_DATA_TIMEOUT] = "DATA TIME",
-		[DHT11_BAD_CHECKSUM] = "CHECKSUM"
-	};
-
-	DHT11_Status dht_status = DHT11_GetStatus();
 
 	if (Mode == ST_FAULT)
     {
+        // snprintf(line, sizeof(line), "%s", fault_message);
         snprintf(line, sizeof(line), "LINE LOST");
     }
     else if (Start && line_lost_ms > 0)
     {
         snprintf(line, sizeof(line), "LOSING %d%%", (int)(line_lost_ms * 100U / LINE_LOST_TIMEOUT_MS));
     }
-    else if (dht_status == DHT11_NO_RESPONSE ||dht_status == DHT11_RESPONSE_TIMEOUT ||dht_status == DHT11_DATA_TIMEOUT)
-    {
-        snprintf(line, sizeof(line), "DHT %s", dht_status_text[dht_status]);
-    }
-    else if (DHT11_IsOverTemp())
-    {
-        snprintf(line, sizeof(line), "OVER TEMP %dC", (int)DHT11_GetTemperature());
-    }
     else
     {
         line[0] = '\0';
+        // Format_EnvWarning();
     }
 
 	OLED_Clear();
+	// Display_Env();
 	if(Mode==ST_FAULT)//故障
 	{
-		OLED_Printf(1,8,OLED_6X8,"error error error");
+		// OLED_Printf(1,8,OLED_6X8,"error error error");
 		OLED_Printf(1,16,OLED_6X8,"%-20s",line);
 		OLED_Printf(1, 24, OLED_6X8, "PRESS MODE");
-        Display_Env(dht_status);
+		// if (fault_right_duty >= 0)
+			// OLED_Printf(1, 32, OLED_6X8, "Rcnt:%ld P:%d%%", (long)right_nonforward_counts, fault_right_duty);
 		return ;
 	}
 
@@ -284,7 +349,6 @@ void Display(void)//给屏幕留的显示函数
         OLED_Printf(1, 32, OLED_6X8, "d:%f mm",mm);
         OLED_Printf(1, 40, OLED_6X8, "%-20s", line);
 
-        Display_Env(dht_status);
         return;
     }
 
@@ -297,11 +361,12 @@ void Display(void)//给屏幕留的显示函数
 
 			OLED_Printf(1,  1, OLED_6X8, "mode:fixed");
 			OLED_Printf(1, 16, OLED_6X8, "d:%f/1000mm",mm);
-			OLED_Printf(1, 24, OLED_6X8, "L:%.1f/%.0f P:%d%%", left_display_speed, left_target, left_pwm);
-			OLED_Printf(1, 32, OLED_6X8, "R:%.1f/%.0f P:%d%%", right_display_speed, right_target, right_pwm);
+			// OLED_Printf(1, 24, OLED_6X8, "L:%.1f/%.0f P:%d%%", left_display_speed, left_target, left_pwm);
+			OLED_Printf(1, 24, OLED_6X8, "L:%.1f/%.1f", left_display_speed, left_target);
+			// OLED_Printf(1, 32, OLED_6X8, "R:%.1f/%.0f P:%d%%", right_display_speed, right_target, right_pwm);
+			OLED_Printf(1, 32, OLED_6X8, "R:%.1f/%.1f", right_display_speed, right_target);
 			OLED_Printf(1, 40, OLED_6X8, "%-20s", line);
 
-			Display_Env(dht_status);
 			return;
 		}
 	
@@ -315,13 +380,14 @@ void Display(void)//给屏幕留的显示函数
 			default :break;
 		}
 
-		OLED_Printf(1,8,OLED_6X8,"channel1~5: %d %d %d %d %d",Sensor_Data[0],Sensor_Data[1],Sensor_Data[2],Sensor_Data[3],Sensor_Data[4]);
-		OLED_Printf(1, 16, OLED_6X8, "L:%.1f/%.0f P:%d%%", left_display_speed, left_target, left_pwm);
-		OLED_Printf(1, 24, OLED_6X8, "R:%.1f/%.0f P:%d%%", right_display_speed, right_target, right_pwm);
-		OLED_Printf(1, 32, OLED_6X8, "p:%u", pulse);
+		// OLED_Printf(1,8,OLED_6X8,"channel1~5: %d %d %d %d %d",Sensor_Data[0],Sensor_Data[1],Sensor_Data[2],Sensor_Data[3],Sensor_Data[4]);
+		// OLED_Printf(1, 16, OLED_6X8, "L:%.1f/%.0f P:%d%%", left_display_speed, left_target, left_pwm);
+		OLED_Printf(1, 16, OLED_6X8, "L:%.1f/%.1f", left_display_speed, left_target);
+		// OLED_Printf(1, 24, OLED_6X8, "R:%.1f/%.0f P:%d%%", right_display_speed, right_target, right_pwm);
+		OLED_Printf(1, 24, OLED_6X8, "R:%.1f/%.1f", right_display_speed, right_target);
+		// OLED_Printf(1, 32, OLED_6X8, "p:%u", pulse);
 		OLED_Printf(1,40,OLED_6X8,"%-20s",line);
 
-		Display_Env(dht_status);
 	}
 	else//停止态界面
 	{
@@ -334,11 +400,6 @@ void Display(void)//给屏幕留的显示函数
 		OLED_Printf(1,  24, OLED_6X8, "star");
 		OLED_Printf(64, 24, OLED_6X8, "fixed");
 
-		if (dht_status == DHT11_OK || dht_status == DHT11_BAD_CHECKSUM)
-		{
-			const uint8_t *raw = DHT11_GetRawData();
-			OLED_Printf(1, 32, OLED_6X8, "Raw:%02X %02X %02X %02X %02X",(unsigned)raw[0], (unsigned)raw[1], (unsigned)raw[2],(unsigned)raw[3], (unsigned)raw[4]);
-		}
 		OLED_Printf(1, 40, OLED_6X8, "%-20s", line);
 
 		if (Mode == ST_STAIGHT)//光标显示
@@ -366,20 +427,15 @@ void Display(void)//给屏幕留的显示函数
 			OLED_ReverseArea(64, 24, 6 * 5, 8);
 		}
 
-		Display_Env(dht_status);
-
 	}
 }
 
 void StopAndClear(void)      //停车同时清控制状态
 {
     Start=0;                      
-    Set_LeftMotor(0);
-    Set_RightMotor(0);
-    g_duty_l = 0;
-    g_duty_r = 0;
+    apply_motor_duty(0, 0);
 
-    encoder_last = Encoder_GetLeftCnt();          
+    encoder_last = Encoder_GetLeftCnt();
     (void)Encoder_GetRightSpeed(&encoder_cnt1);
     oled_left_speed_sum = 0;
     oled_right_speed_sum = 0;
@@ -422,6 +478,15 @@ static void Run_Reset(void)//重置(和stopandclear不一样！！！)
     left_pulse  = 0;
     right_pulse = 0;
     pulse       = 0;
+    // straight_pulse_error = 0;
+    // straight_left_forward_ms = 0;
+    // straight_right_forward_ms = 0;
+    // right_nonforward_counts = 0;
+    // fault_right_duty = -1;
+    right_encoder_direction = 0;
+    right_encoder_probe_count = 0;
+    // right_forward_a_edges = right_encoder_a_edges;
+    // right_forward_b_edges = right_encoder_b_edges;
 
     run_target_pulse = Run_TargetPulse();
     run_start_tick   = HAL_GetTick();
@@ -449,6 +514,48 @@ static void Run_Timeout(void)
 	run_timeout = 1;
 	StopAndClear();
 }
+
+// static uint8_t update_straight_control(uint32_t elapsed_ms, int32_t leftdelta,
+                                       // int32_t rightdelta, float *difference)
+// {
+	// if (leftdelta > 0 || elapsed_ms < START_RAMP_MS)
+		// straight_left_forward_ms = elapsed_ms;
+	// if (rightdelta > 0 || elapsed_ms < START_RAMP_MS)
+	// {
+		// straight_right_forward_ms = elapsed_ms;
+		// right_nonforward_counts = 0;
+	// }
+	// else
+		// right_nonforward_counts += rightdelta;
+	// if (rightdelta > 0)
+	// {
+		// right_forward_a_edges = right_encoder_a_edges;
+		// right_forward_b_edges = right_encoder_b_edges;
+	// }
+
+	// uint8_t left_timeout = elapsed_ms - straight_left_forward_ms >= STRAIGHT_ENCODER_TIMEOUT_MS;
+	// uint8_t right_timeout = elapsed_ms - straight_right_forward_ms >= STRAIGHT_ENCODER_TIMEOUT_MS;
+	// if (left_timeout || right_timeout)
+	// {
+		// if (right_timeout)
+			// fault_right_duty = g_duty_r;
+		// fault_message = left_timeout ? (right_timeout ? "ENCODER L/R" : "ENCODER L")
+		                             // : right_encoder_fault_message();
+		// StopAndClear();
+		// Mode = ST_FAULT;
+		// Beep(100);
+		// return 0;
+	// }
+
+	// if (elapsed_ms >= START_RAMP_MS && right_encoder_direction != 0)
+		// straight_pulse_error += leftdelta - rightdelta;
+	// if (straight_pulse_error > STRAIGHT_SYNC_MAX_PULSES)
+		// straight_pulse_error = STRAIGHT_SYNC_MAX_PULSES;
+	// else if (straight_pulse_error < -STRAIGHT_SYNC_MAX_PULSES)
+		// straight_pulse_error = -STRAIGHT_SYNC_MAX_PULSES;
+	// *difference = straight_pulse_error * STRAIGHT_SYNC_GAIN;
+	// return 1;
+// }
 
 void Key_Get(void)
 {
@@ -500,18 +607,18 @@ void App_Task(void)//所有东西的应用层
     if ((uint32_t)(now - last_oled_tick) >= 200)//200ms定时器
     {
         last_oled_tick = now;
-		DHT11_Update();
-		LED_SetTemperature(DHT11_GetTemperature());
+		// DHT11_Update();
+		// LED_SetTemperature(DHT11_GetTemperature());
         Display();
         OLED_Update();
     }
-	if ((uint32_t)(now - last_uart_tick) >= 1000)  //1s定时器
-    {
-        last_uart_tick = now;
-        UART_SendTemperature();
+	// if ((uint32_t)(now - last_uart_tick) >= 1000)  //1s定时器
+    // {
+        // last_uart_tick = now;
+        // UART_SendTemperature();
 
-		if (DHT11_IsOverTemp()) Beep(100); 	//超温警报
-    }
+		// if (DHT11_IsOverTemp()) Beep(100); 	//超温警报
+    // }
 }
 
 
@@ -531,30 +638,30 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 
 			/*速度环部分(5ms)*/
 
-			if(count1>=5)//1ms
+			if(count1>=5)
 			{		
 				count1=0;
 				
-				encoder_cnt=Encoder_GetLeftCnt();//读TIM3
+				uint32_t elapsed_ms = HAL_GetTick() - run_start_tick;
+				uint16_t encoder_count = Encoder_GetLeftCnt();
 
-				int16_t leftdelta = (int16_t)(encoder_cnt-encoder_last);//左轮测速(这种后就不用__HAL_is那个方向检查)
-				int16_t rightdelat = (int16_t)Encoder_GetRightSpeed(&encoder_cnt1);//右轮测速
-
-
+				// 前进时左轮 TIM3 计数减少，右轮 EXTI 极性由启动时的计数确定。
+				int32_t leftdelta = -(int32_t)(int16_t)(encoder_count - encoder_last);
+				int16_t right_raw_delta = Encoder_GetRightSpeed(&encoder_cnt1);
+				int32_t rightdelta = right_forward_delta(right_raw_delta, elapsed_ms);
 				Leftspeed.Actual = (float)leftdelta * SPEED_SCALE;
-				Rightspeed.Actual = -(float)rightdelat * SPEED_SCALE;//右轮编码器前进计负，反馈统一为前进计正
+				Rightspeed.Actual = (float)rightdelta * SPEED_SCALE;
 
-				oled_left_speed_sum += (int32_t)((float)leftdelta * SPEED_SCALE);
-				oled_right_speed_sum -= (int32_t)((float)rightdelat * SPEED_SCALE);
+				oled_left_speed_sum += leftdelta;
+				oled_right_speed_sum += rightdelta;
 				oled_speed_samples++;
 
-				encoder_last=encoder_cnt;//更新基准
+				encoder_last = encoder_count;
 
 				left_pulse += (uint32_t)((leftdelta < 0) ? -leftdelta : leftdelta );
-				right_pulse += (uint32_t)((rightdelat < 0) ? -rightdelat : rightdelat);
+				right_pulse += (uint32_t)((right_raw_delta < 0) ? -right_raw_delta : right_raw_delta);
 				pulse = (left_pulse + right_pulse ) / 2;			//获得脉冲数
 
-				uint32_t elapsed_ms = HAL_GetTick() - run_start_tick;
 				if (run_target_pulse != 0)
                 {
                     if (pulse >= run_target_pulse)
@@ -571,7 +678,20 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 
 
 				float base_speed = STANDARD_SPEED;	
-				float different = DeltaSpeed;		//避免改原始值
+				float different = Mode == ST_STAIGHT ? 0.0f : DeltaSpeed;
+
+				// if (Mode == ST_STAIGHT)
+				// {
+					// if (!update_straight_control(elapsed_ms, leftdelta, rightdelta, &different))
+						// return;
+					// if (elapsed_ms < START_RAMP_MS)
+					// {
+						// Leftspeed.Target = base_speed;
+						// Rightspeed.Target = base_speed;
+						// apply_motor_duty(STRAIGHT_START_DUTY, STRAIGHT_START_DUTY);
+						// return;
+					// }
+				// }
 
 				
 				if(run_target_pulse != 0)
@@ -595,63 +715,43 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 
 				}
 
-				if (elapsed_ms < START_RAMP_MS)
+				if (Mode != ST_STAIGHT && elapsed_ms < START_RAMP_MS)
 				{
 					float ramp = (float)elapsed_ms / START_RAMP_MS;
 					base_speed *= ramp;
 					different *= ramp;
 				}
 
-				Leftspeed.Target = base_speed - different / 2.0;
-				Rightspeed.Target = base_speed + different / 2.0;
-				if (Mode == ST_STAIGHT)
-				{
-					Leftspeed.Target *= STRAIGHT_LEFT_SPEED_FACTOR;
-				}
+				// if (Mode == ST_STAIGHT)
+				// {
+					// // 直行纠偏只减领先轮，轮速目标上限保持为巡航速度。
+					// Leftspeed.Target = base_speed;
+					// Rightspeed.Target = base_speed;
+					// if (different > 0.0f)
+						// Leftspeed.Target -= different;
+					// else
+						// Rightspeed.Target += different;
+				// }
+				// else
+				// {
+					// Leftspeed.Target = base_speed - different / 2.0f;
+					// Rightspeed.Target = base_speed + different / 2.0f;
+				// }
 
 
-				float int_l = Leftspeed.ErrorInt;
-				float int_r = Rightspeed.ErrorInt;
+				// int16_t duty_max = (Mode == ST_STAIGHT) ? STRAIGHT_DUTY_MAX : 100;
+				// int16_t duty_l = speed_duty(&Leftspeed, FF_L, sizeof(FF_L) / sizeof(FF_L[0]), duty_max);
+				// int16_t duty_r = speed_duty(&Rightspeed, FF_R, sizeof(FF_R) / sizeof(FF_R[0]), duty_max);
+				// apply_motor_duty(duty_l, duty_r);
 
-				pid_compute(&Leftspeed);	//计算pid
+				Leftspeed.Target = base_speed - different / 2.0f;
+				Rightspeed.Target = base_speed + different / 2.0f;
+				int16_t duty_max = Mode == ST_STAIGHT ? STRAIGHT_DUTY_MAX : 100;
+				Leftspeed.OutMax = duty_max;
+				Rightspeed.OutMax = duty_max;
+				pid_compute(&Leftspeed);
 				pid_compute(&Rightspeed);
-
-
-				if (Leftspeed.Error0 > SPEED_INT_BAND || Leftspeed.Error0 < -SPEED_INT_BAND)
-				{
-					Leftspeed.ErrorInt = int_l;
-				}
-				if (Rightspeed.Error0 > SPEED_INT_BAND || Rightspeed.Error0 < -SPEED_INT_BAND)
-				{
-					Rightspeed.ErrorInt = int_r;
-				}
-
-				
-				float v_l = Leftspeed.Target  / SPEED_SCALE;
-				float v_r = Rightspeed.Target / SPEED_SCALE;
-
-				float ff_l = (Leftspeed.Target > 0.1f)
-				           ? ff_lookup(FF_L, (int)(sizeof(FF_L) / sizeof(FF_L[0])), v_l)
-				           : 0.0f;
-				float ff_r = (Rightspeed.Target > 0.1f)
-				           ? ff_lookup(FF_R, (int)(sizeof(FF_R) / sizeof(FF_R[0])), v_r)
-				           : 0.0f;
-
-				int16_t duty_l = (int16_t)(ff_l + (float)Leftspeed.Out);
-				int16_t duty_r = (int16_t)(ff_r + (float)Rightspeed.Out);
-
-				if (duty_l < 0)   duty_l = 0;
-				if (duty_l > 100) duty_l = 100;
-				if (duty_r < 0)   duty_r = 0;
-				if (duty_r > 100) duty_r = 100;
-
-				g_duty_l = duty_l;
-				g_duty_r = duty_r;
-
-				Set_LeftMotor(duty_l);//差速
-				Set_RightMotor(duty_r);
-
-				Dist=(float)(encoder_cnt+encoder_cnt0)/2;//？此为何物
+				apply_motor_duty(Leftspeed.Out, Rightspeed.Out);
 
 			}
 
@@ -662,7 +762,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 
 			/*循迹环部分*/
 
-			if(count3>=10)//5ms
+			if(count3>=10)
 			{
 				count3=0;
 
@@ -680,9 +780,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 					{
 						Beep(100);
 						Start=0;
-						Set_LeftMotor(0);
-						Set_RightMotor(0);
+						apply_motor_duty(0, 0);
 						line_lost_ms=0;
+						// fault_message = "LINE LOST";
 						Mode=ST_FAULT;
 					}
 				}
@@ -691,7 +791,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 
 					line_lost_ms=0;   
 
-					// 黑线读 1，按从左到右的 -2、-1、0、1、2 加权。
+					// 保持各传感器对应的电机修正方向。
 					int line_position = 2 * Sensor_Data[0] + Sensor_Data[1]
 					                    - Sensor_Data[3] - 2 * Sensor_Data[4];
 					square.Actual = line_position;
@@ -735,9 +835,15 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
     int b = (pins & ENC2_B_Pin) != 0;
 
     if (GPIO_Pin == ENC2_A_Pin)//双边沿四种加四种减//先判断是A还是B在跳变
+    {
+        // right_encoder_a_edges++;
         encoder_cnt1 += (a != b) ? 1 : -1;//A相跳变，不同为正转，相同为反转
+    }
     else
+    {
+        // right_encoder_b_edges++;
         encoder_cnt1 += (a == b) ? 1 : -1;//B相跳变，相同为正转，不同为反转
+	}
 	//同时累加到计数器
 }
 
