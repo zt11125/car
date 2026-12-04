@@ -29,6 +29,7 @@ extern "C" {
 #include "main.h"
 
 /* USER CODE BEGIN Includes */
+#include <stdbool.h>
 
 /* USER CODE END Includes */
 
@@ -41,6 +42,9 @@ extern ADC_HandleTypeDef hadc1;
 void MX_ADC1_Init(void);
 
 /* USER CODE BEGIN Prototypes */
+HAL_StatusTypeDef ADC1_StartTemperature(void);
+bool ADC1_ReadTemperature(uint16_t *sample);
+bool ADC1_HasError(void);
 
 /* USER CODE END Prototypes */
 

@@ -1,5 +1,6 @@
 # Keil build outputs
 /MDK-ARM/car/
+/MDK-ARM/car_RevA/
 *.o
 *.d
 *.crf

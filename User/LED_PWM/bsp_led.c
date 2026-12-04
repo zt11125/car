@@ -7,8 +7,8 @@ static uint8_t  dir_up = 1;                   //呼吸方向
 
 void LED_Init(void)
 {
-    HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_4);
-    __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_4, 0);
+    HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_3);
+    __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_3, 0);
 }
 
 void LED_SetTemperature(float temp_c)
@@ -73,5 +73,5 @@ void LED_Breath_Tick(void)
         }
     }
 
-    __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_4, duty);
+    __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_3, duty);
 }
