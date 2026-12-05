@@ -47,8 +47,8 @@ TIM1 每 1 ms 处理按键、蜂鸣器、LED 和一路灰度。选中探头后�
 ## 操作
 
 - START 启动或停车，STOP 停车，MODE 切换直行和原循迹模式。循迹启动时需要同时读到黑和白。八路全黑或全白持续 300 ms 时进入 `ST_FAULT` 并停车，按 MODE 退出丢线故障。ADC 故障需要复位。
-- 停车时，把八个探头同时放在白底，按一次 DIST。看到 `BLACK THEN DIST` 后，把八个探头同时放在足够宽的黑色表面，再按一次 DIST。每路在两次测量间都改变电平时，OLED 显示 `CAL OK`。校准值保存在 RAM 中，复位后恢复 `GRAY_DEFAULT_BLACK_HIGH`。
-- OLED 上的 L/R 是左右 PWM 百分比。`X1-X8` 以黑线为 1，`RAW` 显示八路原始 GPIO 电平。默认 X1 在车头左侧，若实际在右侧，将 `GRAY_X1_ON_RIGHT` 设为 1。
+- 用 `GRAY_DEFAULT_BLACK_HIGH` 设置黑线对应的 GPIO 电平，修改后重新编译烧录。运行中按 DIST 可停车。
+- OLED 上的 L/R 是左右 PWM 百分比。`X1-X8` 以黑线为 1、白底为 0。默认 X1 在车头左侧，若实际在右侧，将 `GRAY_X1_ON_RIGHT` 设为 1。
 - RevA 缺少两轮编码器接口，电机使用开环 PWM，保留原循迹 PID。当前目标没有编码器速度闭环、自动定距或脉冲计圈。循迹丢线 300 ms 或运行到 20 s 后停车。超时页沿用 Base 的 `lap_done`、`run_timeout` 和 `run_time_ms`。
 - 温感默认显示 TEMP 输入电压。已接裸 NTC 时，在板上按原理图安装 10 kΩ R1，并将 NTC 接 TEMP 与 GND。按实际器件填写 `TEMP_NTC_BETA_K`、`TEMP_NTC_R25_OHM` 后可显示温度。
 - 前台和控制中断都正常运行时才喂独立看门狗，标称超时约 600 ms。复位后电机处于停车状态，需要再次按 START。

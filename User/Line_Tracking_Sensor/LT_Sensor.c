@@ -3,10 +3,6 @@
 
 static uint32_t pin_state;//X1～X8 的电平依次放在 bit0～bit7
 static uint8_t channel;
-static uint8_t black_high_mask=GRAY_DEFAULT_BLACK_HIGH ? UINT8_MAX : 0U;
-static uint8_t white_mask;
-static bool cal_black;
-static const char *volatile cal_message="WHITE THEN DIST";
 
 static void select_channel(uint8_t channel)
 {
@@ -17,7 +13,7 @@ static void select_channel(uint8_t channel)
 
 void LT_Sensor_Get(uint16_t Data[])
 {
-	uint32_t pin=pin_state^(black_high_mask^UINT8_MAX);//统一为白底0、黑线1
+	uint32_t pin=GRAY_DEFAULT_BLACK_HIGH ? pin_state : (pin_state^UINT8_MAX);//统一为白底0、黑线1
 	for(unsigned i=0;i<LT_SENSOR_COUNT;i++)
 	{
 //		last_Data[i]=Data[i];
@@ -51,50 +47,4 @@ void LT_Sensor_Tick(void)
 bool LT_Sensor_Ready(void)
 {
 	return channel==LT_SENSOR_COUNT;
-}
-
-void LT_Sensor_GetRaw(uint16_t Data[])
-{
-	uint32_t pin=pin_state;
-	for(unsigned i=0;i<LT_SENSOR_COUNT;i++)Data[i]=(uint16_t)((pin>>i)&1U);
-}
-
-void LT_Sensor_Calibrate(const volatile uint16_t Data[])
-{
-	uint8_t mask=0;
-	for(unsigned i=0;i<LT_SENSOR_COUNT;i++)
-	{
-		if(Data[i]!=0U)mask|=(uint8_t)(1U<<i);
-	}
-	if(!cal_black)
-	{
-		white_mask=mask;
-		cal_black=true;
-		cal_message="BLACK THEN DIST";
-		return;
-	}
-
-	cal_black=false;
-	if((uint8_t)(white_mask^mask)==UINT8_MAX)
-	{
-		black_high_mask=mask;
-		cal_message="CAL OK";
-	}
-	else cal_message="CAL NO CHANGE";
-}
-
-bool LT_Sensor_Calibrating(void)
-{
-	return cal_black;
-}
-
-const char *LT_Sensor_CalibrationMessage(void)
-{
-	return cal_message;
-}
-
-void LT_Sensor_CalibrationReset(void)
-{
-	cal_black=false;
-	cal_message="WHITE THEN DIST";
 }

@@ -26,14 +26,9 @@ uint16_t Sensor_Data[LT_SENSOR_COUNT];
 uint16_t last_Sensor_Data[LT_SENSOR_COUNT];//五角星会8个1，所以维持原样
 volatile int16_t line_position;
 static uint32_t last_oled_tick;
-volatile uint8_t duty_left;
-volatile uint8_t duty_right;
-typedef struct
-{
-    uint16_t gray[LT_SENSOR_COUNT];
-    uint16_t temp;
-} LT_SensorSample;
-static volatile LT_SensorSample sensor_sample;
+volatile int8_t duty_left;
+volatile int8_t duty_right;
+static volatile uint16_t temperature_sample;
 static volatile bool sampled;
 static uint16_t line_lost_ms;
 static const char *volatile fault_message="LINE LOST";
@@ -85,18 +80,18 @@ PID_t star=
 
 static void apply_motor_duty(int16_t left, int16_t right)
 {
-    if (left < 0)
-        left = 0;
-    else if (left > STRAIGHT_DUTY_MAX)
+    if (left < -STRAIGHT_DUTY_MAX)
+        left = -STRAIGHT_DUTY_MAX;
+    if (left > STRAIGHT_DUTY_MAX)
         left = STRAIGHT_DUTY_MAX;
 
-    if (right < 0)
-        right = 0;
+   if (right < -STRAIGHT_DUTY_MAX)
+        right = -STRAIGHT_DUTY_MAX;
     else if (right > STRAIGHT_DUTY_MAX)
         right = STRAIGHT_DUTY_MAX;
 
-    duty_left = (uint8_t)left;
-    duty_right = (uint8_t)right;
+    duty_left = left;
+    duty_right = right;
     Set_LeftMotor(left);
     Set_RightMotor(right);
 }
@@ -156,9 +151,8 @@ void Display(void)//给屏幕留的显示函数
 	unsigned right_pwm=duty_right;
 	const char *fault=fault_message;
 	bool adc_fault=ADC1_HasError();
-	const char *cal=LT_Sensor_CalibrationMessage();
 	bool have_sample=sampled;
-	LT_SensorSample view=sensor_sample;
+	uint16_t temperature=temperature_sample;
 	const volatile uint16_t *data=Sensor_Data;
 	for(unsigned i=0;i<LT_SENSOR_COUNT;i++)display_sensor_data[i]=data[i];
 	__set_PRIMASK(primask);
@@ -166,7 +160,7 @@ void Display(void)//给屏幕留的显示函数
 	OLED_Clear();
 	if(have_sample)
 	{
-		display_temperature(view.temp);
+		display_temperature(temperature);
 		OLED_Printf(1,48,OLED_6X8,"X1-X8 %u%u%u%u%u%u%u%u",
 		            (unsigned)display_sensor_data[0],(unsigned)display_sensor_data[1],
 		            (unsigned)display_sensor_data[2],(unsigned)display_sensor_data[3],
@@ -200,7 +194,7 @@ void Display(void)//给屏幕留的显示函数
 			case ST_STAR:OLED_Printf(1,0,OLED_6X8,"mode:star");break;
 			default:break;
 		}
-		OLED_Printf(1,16,OLED_6X8,"PWM L:%u%% R:%u%%",left_pwm,right_pwm);
+		OLED_Printf(1,16,OLED_6X8,"PWM L:%d%% R:%d%%",left_pwm,right_pwm);
 		if(lost_ms>0U)
 		{
 			OLED_Printf(1,24,OLED_6X8,"LOSING %u%%",(unsigned)(lost_ms*100U/LINE_LOST_TIMEOUT_MS));
@@ -214,7 +208,6 @@ void Display(void)//给屏幕留的显示函数
 		OLED_Printf(1,16,OLED_6X8,"square");
 		OLED_Printf(64,16,OLED_6X8,"oval");
 		OLED_Printf(1,24,OLED_6X8,"star");
-		OLED_Printf(1,56,OLED_6X8,"%s",cal);
 
 		if(mode==ST_STAIGHT)OLED_ReverseArea(1,8,6*7,8);
 		else if(mode==ST_CIRCLE)OLED_ReverseArea(64,8,6*6,8);
@@ -239,7 +232,6 @@ void StopAndClear(void)//停车同时清控制状态
 	line_lost_ms=0;
 	line_position=0;
 	DeltaSpeed=0;
-	LT_Sensor_CalibrationReset();
 }
 
 static bool has_line(void)
@@ -270,7 +262,7 @@ void Key_Get(void)
 				Beep(70U);
 				break;
 			}
-			if(Mode<ST_STAIGHT || Mode>ST_STAR || ADC1_HasError() || !sampled || LT_Sensor_Calibrating())break;
+			if(Mode<ST_STAIGHT || Mode>ST_STAR || ADC1_HasError() || !sampled)break;
 			if(Mode!=ST_STAIGHT && !has_line())
 			{
 				fault_message="LINE LOST";
@@ -288,15 +280,16 @@ void Key_Get(void)
 			if(Start)StopAndClear();
 			if(ADC1_HasError())break;
 			lap_done=0;
-			LT_Sensor_CalibrationReset();
 			if(Mode<ST_STAR)Mode++;
 			else Mode=ST_STAIGHT;
 			Beep(70U);
 			break;
-		case KEY_DIST_CODE://灰度校准键
-			if(Start)StopAndClear();
-			else if(Mode!=ST_FAULT && sampled)LT_Sensor_Calibrate(sensor_sample.gray);
-			Beep(70U);
+		case KEY_DIST_CODE://运行中停车
+			if(Start)
+			{
+				StopAndClear();
+				Beep(70U);
+			}
 			break;
 		default:
 			break;
@@ -351,8 +344,8 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 			count1++;//前台确认控制中断仍在运行后再喂狗
 
 			if(ADC1_HasError())return;
-			LT_SensorSample sample;
-			if(!ADC1_ReadTemperature(&sample.temp))
+			uint16_t temperature;
+			if(!ADC1_ReadTemperature(&temperature))
 			{
 				StopAndClear();
 				fault_message="ADC ERROR";
@@ -370,8 +363,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 			}
 
 			LT_Sensor_Get(Sensor_Data);//读灰度及保存上次的
-			LT_Sensor_GetRaw(sample.gray);
-			sensor_sample=sample;
+			temperature_sample=temperature;
 			sampled=true;
 
 			if(Start)
@@ -387,14 +379,18 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 				else if(!has_line())//八路全白或全黑都无法确定线的位置
 				{
 					line_lost_ms+=LINE_LOOP_MS;
+					
+					
+					fault_message="LINE LOST";
 					if(line_lost_ms>=LINE_LOST_TIMEOUT_MS)
 					{
 						StopAndClear();
-						fault_message="LINE LOST";
 						Mode=ST_FAULT;
 						Beep(150U);
 						return;
 					}
+					apply_motor_duty(-40,40);
+					return;
 				}
 				else
 				{
@@ -442,7 +438,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 					}
 				}
 
-				// RevA 将参考工程的基础值和差速直接换成两轮开环 PWM。
 				float base_speed=line_lost_ms ? LINE_LOST_DUTY : STANDARD_DUTY;
 				float different=DeltaSpeed;
 				float left_duty=base_speed-different/2.0f+LEFT_DUTY_TRIM;

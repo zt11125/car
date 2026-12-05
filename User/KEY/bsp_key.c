@@ -27,7 +27,7 @@ uint8_t Key_GetState(void)//直接读取按键，STOP 优先
 void Key_Tick(void)//1ms 调用，连续稳定 20ms 才确认
 {
 	static uint8_t candidate;
-	static uint8_t armed;
+	static uint8_t armed=0;
 	uint8_t state=Key_GetState();
 
 	if(state!=candidate)
@@ -47,6 +47,6 @@ void Key_Tick(void)//1ms 调用，连续稳定 20ms 才确认
 	{
 		PreState=CurState;
 		CurState=candidate;
-		if(CurState==3 || PreState==0)KeyNum=CurState;
+		if(CurState==3 || PreState==0)KeyNum=CurState;//停车按下即停，所以单独拿出来
 	}
 }
