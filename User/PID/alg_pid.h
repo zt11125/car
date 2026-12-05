@@ -15,6 +15,7 @@ typedef struct
 	int16_t OutMax;		//输出上限
 	int16_t OutMin;		//输出下限
 	int16_t Out;		//实际输出
+	uint32_t loop_ms;
 }PID_t;
 
 void pid_compute(PID_t* PID_Data);

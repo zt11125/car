@@ -44,7 +44,8 @@ PID_t circle=
 	.kd=3.0f,
 	.Target=0,//轨迹环要居中
 	.OutMax=100,
-	.OutMin=-100
+	.OutMin=-100,
+	.loop_ms=26370
 };
 PID_t square=
 {
@@ -53,7 +54,8 @@ PID_t square=
 	.kd=3.0f,
 	.Target=0,
 	.OutMax=100,
-	.OutMin=-100
+	.OutMin=-100,
+	.loop_ms=33240
 
 };
 PID_t oval=
@@ -63,7 +65,8 @@ PID_t oval=
 	.kd=2.0f,
 	.Target=0,
 	.OutMax=100,
-	.OutMin=-100
+	.OutMin=-100,
+	.loop_ms=52030
 
 };
 PID_t star=
@@ -73,7 +76,8 @@ PID_t star=
 	.kd=2.0f,
 	.Target=0,
 	.OutMax=100,
-	.OutMin=-100
+	.OutMin=-100,
+	.loop_ms=200000
 
 };
 
@@ -128,6 +132,7 @@ static void display_temperature(uint16_t adc)
     float temp_c = 1.0f / (1.0f / 298.15f +
                    logf(resistance / TEMP_NTC_R25_OHM) / TEMP_NTC_BETA_K) - 273.15f;
     LED_SetTemperature(temp_c);
+    temp_c += 120.0f; // OLED 显示偏移（℃）
     unsigned tenth = (unsigned)(fabsf(temp_c) * 10.0f + 0.5f);
     OLED_Printf(0, 32, OLED_6X8, "TEMP %c%u.%u C", temp_c < 0.0f ? '-' : ' ',
                 tenth / 10U, tenth % 10U);
@@ -369,7 +374,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 			if(Start)
 			{
 				uint32_t elapsed_ms=HAL_GetTick()-run_start_tick;
-			
 				if(Mode==ST_STAIGHT)//直行不依赖灰度
 				{
 					DeltaSpeed=0.0f;
@@ -420,18 +424,42 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)//总计时器
 						case ST_CIRCLE:
 							pid_compute(&circle);
 							DeltaSpeed=(float)circle.Out*SPEED_RAGE/circle.OutMax;
+							if(elapsed_ms>=circle.loop_ms)
+							{
+								lap_done=1;
+								StopAndClear();
+								return;
+							}
 							break;
 						case ST_SQUARE:
 							pid_compute(&square);
 							DeltaSpeed=(float)square.Out*SPEED_RAGE/square.OutMax;
+							if(elapsed_ms>=square.loop_ms)
+							{
+								lap_done=1;
+								StopAndClear();
+								return;
+							}
 							break;
 						case ST_OVAL:
 							pid_compute(&oval);
 							DeltaSpeed=(float)oval.Out*SPEED_RAGE/oval.OutMax;
+							if(elapsed_ms>=oval.loop_ms)
+							{
+								lap_done=1;
+								StopAndClear();
+								return;
+							}
 							break;
 						case ST_STAR:
 							pid_compute(&star);
 							DeltaSpeed=(float)star.Out*SPEED_RAGE/star.OutMax;
+							if(elapsed_ms>=star.loop_ms)
+							{
+								lap_done=1;
+								StopAndClear();
+								return;
+							}
 							break;
 						default:
 							break;

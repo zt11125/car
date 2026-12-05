@@ -8,7 +8,8 @@ CDefines=USE_HAL_DRIVER;STM32F103xB;USE_HAL_DRIVER;USE_HAL_DRIVER;
 
 [PreviousGenFiles]
 AdvancedFolderStructure=true
-HeaderFileListSize=8
+HeaderFileListSize=9
+HeaderFiles#8=..\Core\Inc\dma.h
 HeaderFiles#0=..\Core\Inc\gpio.h
 HeaderFiles#1=..\Core\Inc\adc.h
 HeaderFiles#2=..\Core\Inc\i2c.h
@@ -20,7 +21,8 @@ HeaderFiles#7=..\Core\Inc\main.h
 HeaderFolderListSize=1
 HeaderPath#0=..\Core\Inc
 HeaderFiles=;
-SourceFileListSize=8
+SourceFileListSize=9
+SourceFiles#8=..\Core\Src\dma.c
 SourceFiles#0=..\Core\Src\gpio.c
 SourceFiles#1=..\Core\Src\adc.c
 SourceFiles#2=..\Core\Src\i2c.c

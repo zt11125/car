@@ -18,7 +18,7 @@
 
 #define ADC_REFERENCE_MV 3300U //参考电压
 
-#define TEMP_NTC_BETA_K     0
+#define TEMP_NTC_BETA_K     3095
 #define TEMP_NTC_R25_OHM 10000
 #define TEMP_PULLUP_OHM  10000
 
